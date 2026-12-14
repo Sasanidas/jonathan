@@ -8,7 +8,8 @@
                 :<jonathan-incomplete-json-error>
                 :<jonathan-not-supported-error>
                 :<jonathan-without-tail-surrogate-error>
-                :<jonathan-number-out-of-range-error>)
+                :<jonathan-number-out-of-range-error>
+                :<jonathan-nesting-too-deep-error>)
   (:import-from :jonathan.encode
                 :*octets*
                 :*from*
@@ -31,6 +32,7 @@
                 :*array-as-vector-p*
                 :*max-number-length*
                 :*max-exponent*
+                :*max-depth*
                 :parse)
   (:import-from :jonathan.helper
                 :with-output-to-string*
@@ -48,12 +50,14 @@
            :*array-as-vector-p*
            :*max-number-length*
            :*max-exponent*
+           :*max-depth*
            :<jonathan-error>
            :<jonathan-unexpected-eof-error>
            :<jonathan-incomplete-json-error>
            :<jonathan-not-supported-error>
            :<jonathan-without-tail-surrogate-error>
            :<jonathan-number-out-of-range-error>
+           :<jonathan-nesting-too-deep-error>
            :parse
            :write-key
            :write-value

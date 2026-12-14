@@ -12,6 +12,7 @@
            :*array-as-vector-p*
            :*max-number-length*
            :*max-exponent*
+           :*max-depth*
            :parse))
 (in-package :jonathan.decode)
 
@@ -47,6 +48,11 @@ Bounded because PARSE-INTEGER is quadratic in the length: 1 MB of digits takes a
 Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 78 s."
 (defvar *max-exponent* 400)
 
+@doc
+"Maximum nesting of arrays and objects.
+Bounded because the parser recurses per level: about 10000 levels exhaust the default stack."
+(defvar *max-depth* 1000)
+
 (defun check-number-length (length)
   (when (> length *max-number-length*)
     (error '<jonathan-number-out-of-range-error>
@@ -79,6 +85,8 @@ Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 
 
 (defvar *inner-nest-p* nil)
 
+(defvar *depth* 0)
+
 @doc
 "Convert JSON String to LISP object."
 (defun parse (string &key (as :plist)
@@ -94,7 +102,8 @@ Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 
   (let* ((as-alist (eq as :alist))
          (as-jsown (eq as :jsown))
          (as-hash-table (eq as :hash-table))
-         (*inner-nest-p* nil))
+         (*inner-nest-p* nil)
+         (*depth* 0))
     (with-vector-parsing (string)
       (macrolet ((with-allowed-last-character ((&key char block (return-value t)) &body body)
                    (let* ((allowed-last-character-block (gensym "allowed-last-character-block")))
@@ -131,6 +140,11 @@ Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 
                    `(if as-hash-table
                         (make-hash-table :test #'equal)
                         *empty-object-value*))
+                 (with-nesting (&body body)
+                   `(let ((*depth* (1+ (the fixnum *depth*))))
+                      (when (> (the fixnum *depth*) (the fixnum *max-depth*))
+                        (error '<jonathan-nesting-too-deep-error> :limit *max-depth*))
+                      ,@body))
                  (exclude-normalize-key-p (key)
                    `(and exclude-normalize-keys
                          (member ,key exclude-normalize-keys :test #'equal)
@@ -147,35 +161,36 @@ Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 
                     (otherwise (or (and (integer-char-p (current)) (return-from dispatch (read-number skip-p)))
                                    (error '<jonathan-incomplete-json-error> :object string)))))
                  (read-object (&optional skip-p force-read-p)
-                   (skip-spaces)
-                   (loop initially (with-allowed-last-character (:char #\} :block read-object :return-value (empty-object))
-                                     (or (and (eofp) (go :eof))
-                                         (and (skip? #\}) (return-from read-object (empty-object)))))
-                         with result = (when as-hash-table (make-hash-table :test #'equal))
-                         as key = (progn (advance*)
-                                         (let ((string (read-string skip-p)))
-                                           (cond
-                                             (skip-p nil)
-                                             ((or (not (or keyword-normalizer keywords-to-read))
-                                                  force-read-p
-                                                  (and (not normalize-all) *inner-nest-p*))
-                                              string)
-                                             (keyword-normalizer (funcall keyword-normalizer string))
-                                             (t (when (member string keywords-to-read :test #'string=) string)))))
-                         as value = (and (with-skip-spaces (advance*))
-                                         (let ((*inner-nest-p* t))
-                                           (dispatch (not key) (exclude-normalize-key-p key))))
-                         when key
-                           do (cond
-                                ((or as-alist as-jsown) (push (cons key value) result))
-                                (as-hash-table (setf (gethash key result) value))
-                                (t (setq result (nconc (list (make-keyword key) value) result))))
-                         until (and (not (with-skip-spaces (skip? #\,)))
-                                    (skip?-or-eof #\}))
-                         finally (return-from read-object
-                                   (if as-jsown
-                                       (cons :obj result)
-                                       result))))
+                   (with-nesting
+                     (skip-spaces)
+                     (loop initially (with-allowed-last-character (:char #\} :block read-object :return-value (empty-object))
+                                       (or (and (eofp) (go :eof))
+                                           (and (skip? #\}) (return-from read-object (empty-object)))))
+                           with result = (when as-hash-table (make-hash-table :test #'equal))
+                           as key = (progn (advance*)
+                                           (let ((string (read-string skip-p)))
+                                             (cond
+                                               (skip-p nil)
+                                               ((or (not (or keyword-normalizer keywords-to-read))
+                                                    force-read-p
+                                                    (and (not normalize-all) *inner-nest-p*))
+                                                string)
+                                               (keyword-normalizer (funcall keyword-normalizer string))
+                                               (t (when (member string keywords-to-read :test #'string=) string)))))
+                           as value = (and (with-skip-spaces (advance*))
+                                           (let ((*inner-nest-p* t))
+                                             (dispatch (not key) (exclude-normalize-key-p key))))
+                           when key
+                             do (cond
+                                  ((or as-alist as-jsown) (push (cons key value) result))
+                                  (as-hash-table (setf (gethash key result) value))
+                                  (t (setq result (nconc (list (make-keyword key) value) result))))
+                           until (and (not (with-skip-spaces (skip? #\,)))
+                                      (skip?-or-eof #\}))
+                           finally (return-from read-object
+                                     (if as-jsown
+                                         (cons :obj result)
+                                         result)))))
                  (read-string (&optional skip-p)
                    (let ((start (pos))
                          (escaped-count 0)
@@ -195,8 +210,8 @@ Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 
                                         unescape-unicode-escape-sequence
                                         (char= (current) #\u))
                                    (let ((pair (read-unicode-escape-sequence)))
-                                     (setq unicode-chars
-                                           (append unicode-chars (list pair)))
+                                     ;; Pushed and reversed once: appending to the end is quadratic in the escapes
+                                     (push pair unicode-chars)
                                      (incf unicode-count)
                                      (when (cdr pair)
                                        (incf escaped-count)
@@ -211,7 +226,7 @@ Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 
                                                            escaped-count
                                                            unicode-count
                                                            surrogate-count
-                                                           unicode-chars)))
+                                                           (nreverse unicode-chars))))
                        (advance*))))
                  (read-unicode-escape-sequence ()
                    "Returns a pair like (char . is-surrogate-p) where
@@ -287,14 +302,15 @@ Bounded because the exponent is applied with exact EXPT: 1e10000000 takes about 
                               (incf result-index)
                          finally (return result)))
                  (read-array (&optional skip-p)
-                   (skip-spaces)
-                   (let ((array (or (loop until (skip?-or-eof #\])
-                                          collect (dispatch skip-p)
-                                          do (with-skip-spaces (skip? #\,)))
-                                    *empty-array-value*)))
-                     (if *array-as-vector-p*
-                         (coerce array 'vector)
-                         array)))
+                   (with-nesting
+                     (skip-spaces)
+                     (let ((array (or (loop until (skip?-or-eof #\])
+                                            collect (dispatch skip-p)
+                                            do (with-skip-spaces (skip? #\,)))
+                                      *empty-array-value*)))
+                       (if *array-as-vector-p*
+                           (coerce array 'vector)
+                           array))))
                  (read-number (&optional skip-p)
                    (if skip-p
                        (tagbody

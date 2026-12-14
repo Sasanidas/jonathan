@@ -6,7 +6,8 @@
            :<jonathan-incomplete-json-error>
            :<jonathan-not-supported-error>
            :<jonathan-without-tail-surrogate-error>
-           :<jonathan-number-out-of-range-error>))
+           :<jonathan-number-out-of-range-error>
+           :<jonathan-nesting-too-deep-error>))
 (in-package :jonathan.error)
 
 (define-condition <jonathan-error> (simple-error)
@@ -54,3 +55,11 @@
      (with-slots (what size limit) condition
        (format stream "Number ~a ~a exceeds the limit of ~a." what size limit))))
   (:documentation "A number too long, or with too large an exponent, to parse safely."))
+
+(define-condition <jonathan-nesting-too-deep-error> (<jonathan-error>)
+  ((limit :initarg :limit :documentation "The limit."))
+  (:report
+   (lambda (condition stream)
+     (with-slots (limit) condition
+       (format stream "Arrays and objects nested deeper than ~a." limit))))
+  (:documentation "Nesting deep enough to exhaust the stack, which is a STORAGE-CONDITION, not an ERROR."))

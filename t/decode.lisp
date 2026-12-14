@@ -12,7 +12,7 @@
 
 (diag "jonathan-test.decode")
 
-(plan 36)
+(plan 38)
 
 (defvar *upper-exponent* (gensym "upper"))
 (defvar *lower-exponent* (gensym "lower"))
@@ -366,5 +366,50 @@
       (is-error (parse (digits 1000000)) '<jonathan-number-out-of-range-error>)
       (ok (< (- (get-internal-real-time) start) internal-time-units-per-second)
           "A megabyte of digits is rejected without parsing it."))))
+
+(subtest "unicode escapes"
+  (flet ((escapes (n code)
+           (with-output-to-string (out)
+             (write-char #\" out)
+             (dotimes (i n) (write-string code out))
+             (write-char #\" out))))
+    (is (parse "\"a\\u0041b\\uD840\\uDC0Bc\\u0042\"")
+        (format nil "aAb~acB" (code-char #x2000B))
+        "Escapes mixed with surrogate pairs keep their order.")
+    (let* ((n 200000)
+           (start (get-internal-real-time))
+           (result (parse (escapes n "\\u0041"))))
+      (is result (make-string n :initial-element #\A)
+          "Many escapes decode correctly.")
+      (ok (< (- (get-internal-real-time) start) internal-time-units-per-second)
+          "200,000 escapes take time linear in their count."))))
+
+(subtest "nesting depth"
+  (flet ((nested (n open close)
+           (concatenate 'string
+                        (make-string n :initial-element open)
+                        (make-string n :initial-element close))))
+    (ok (parse (nested 1000 #\[ #\]))
+        "Arrays nested to the limit parse.")
+    (is-error (parse (nested 1001 #\[ #\])) '<jonathan-nesting-too-deep-error>
+              "Arrays nested over the limit are rejected.")
+    (is-error (parse (with-output-to-string (out)
+                       (dotimes (i 1001) (write-string "{\"a\":" out))
+                       (write-string "1" out)
+                       (dotimes (i 1001) (write-char #\} out))))
+              '<jonathan-nesting-too-deep-error>
+              "Objects nested over the limit are rejected.")
+    (is-error (parse (nested 100000 #\[ #\])) '<jonathan-error>
+              "Nesting deep enough to exhaust the stack is a <jonathan-error>.")
+    (is-error (parse (concatenate 'string "{\"skipped\":" (nested 1001 #\[ #\]) "}")
+                     :keywords-to-read '("other"))
+              '<jonathan-nesting-too-deep-error>
+              "Values skipped by :keywords-to-read are bounded too.")
+    (is (length (parse (format nil "[~{~a~^,~}]" (loop repeat 2000 collect "[1]"))))
+        2000
+        "Depth is per level, not a count of arrays.")
+    (let ((*max-depth* 2))
+      (is-error (parse "[[[1]]]") '<jonathan-nesting-too-deep-error>
+                "*max-depth* can be rebound."))))
 
 (finalize)
